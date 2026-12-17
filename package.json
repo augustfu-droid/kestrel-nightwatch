@@ -1,0 +1,22 @@
+{
+  "name": "kestrel-nightwatch",
+  "version": "1.0.0",
+  "description": "Kestrel NightWatch - autonomous overnight regression-testing, flaky-test triage, and crash-safe recovery agent built on Future AGI Omega.",
+  "type": "module",
+  "license": "Apache-2.0",
+  "author": "Kestrel DevTools",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "run:once": "node src/cli.mjs run-once",
+    "demo:crash": "node src/pull-the-plug.mjs",
+    "start:shift": "node src/cli.mjs daemon --interval-sec 600 --hours 6"
+  },
+  "dependencies": {
+    "@future-agi/omega-core": "1.5.0",
+    "@future-agi/omega-memory": "1.5.0",
+    "@future-agi/omega-sdk": "1.5.0"
+  }
+}
