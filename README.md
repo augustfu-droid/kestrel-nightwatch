@@ -91,7 +91,20 @@ Live mode sends one request to `https://api.deepseek.com/v1/chat/completions` (`
 
 - **Future AGI Omega**: workflow orchestration (`defineWorkflow`, `inputStep`, `toolStep`, `agentStep`, `outputStep`, `tool`), `AgentWorkflowRunner` checkpoint streaming and resume.
 - **@future-agi/omega-memory**: triage memory is mirrored into Omega's `FileMemoryStore` alongside `runs/memory.json`.
-- **Sonar Tirion + SonarQube Cloud**: built with SonarQube-friendly modular ESM (`src/*.mjs`), configured by `sonar-project.properties` for `sonar.projectKey=kestrel-nightwatch`, and intended to be scanned through Sonar Tirion / SonarQube Cloud during the hackathon.
+- **Sonar Tirion + SonarQube Cloud**: built with SonarQube-friendly modular ESM (`src/*.mjs`), connected to public SonarQube Cloud project [`augustfu-droid_kestrel-nightwatch`](https://sonarcloud.io/project/overview?id=augustfu-droid_kestrel-nightwatch) — default Quality Gate **Passed (`OK`)**, **`A / A / A`** ratings (Reliability `A`, Security `A`, Maintainability `A`), `0` bugs, `0` vulnerabilities, `0` code smells, `0` security hotspots, `0.0%` duplications across `1,325` LOC (`text:S8564` missing lockfile was caught on initial scan and fixed in commit `3bbc1ef`).
+
+## Verified 6.5h Autonomous Shift Log
+
+An unattended overnight run (`kestrel-nightwatch-shift`, `600s` interval, live `deepseek-v4-flash` root-cause triage) completed **`40` consecutive cycles across `6.528` hours** (`2026-12-17T15:05:19.004Z` → `2026-12-17T21:37:00.324Z`) with **`0` retries/errors**, monotonic timestamps, and `0` PII hits. Only local absolute directory prefixes were redacted to `<WORKSPACE>`:
+
+- [`runs/shift-summary.md`](./runs/shift-summary.md) — shift verification summary & SHA-256 checksums
+- [`runs/nightwatch-redacted.jsonl`](./runs/nightwatch-redacted.jsonl) — 40/40 matched cycle triage records (SHA-256: `0762ba0631b56baf2bb95eca4c3753c2b3e5a80df0322d77e45e4866138396b3`)
+- [`runs/daemon-redacted.jsonl`](./runs/daemon-redacted.jsonl) — 40 cycles + 40 heartbeats scheduler log (SHA-256: `fe07c945bc0b6d806c5b9bbea2f0d588c0a6195cc59f897e83a66e75c2f3416e`)
+
+## AI Coding Tools Disclosure
+
+- **Primary coding agent**: **Sonar Tirion CLI (`0.5.0.983+a793bae22837`)** authored all application, workflow, test, fixture, and initial configuration/documentation files (`src/`, `test/`, `fixtures/`, `package.json`, `sonar-project.properties`, initial `README.md`) in commit `ebcdf18`, saving `1,199,225` input tokens (`-21.33%`) for `$0.061` total build spend on `deepseek-v4-flash`.
+- **Supplementary tooling**: `package-lock.json` was generated via `npm install --package-lock-only` (commit `3bbc1ef`) to resolve SonarCloud `text:S8564`; an external Node helper script redacted local path prefixes and computed SHA-256 checksums for the `runs/` shift logs; AI orchestration assistance (Antigravity) was used only for read-only verification, submission packaging, and documentation updates — no `.mjs` application code was authored outside Sonar Tirion.
 
 ## Zero-PII
 

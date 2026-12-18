@@ -1,5 +1,8 @@
 node_modules/
-runs/
+runs/*
+!runs/shift-summary.md
+!runs/nightwatch-redacted.jsonl
+!runs/daemon-redacted.jsonl
 .env
 .env.*
 .tirion/
