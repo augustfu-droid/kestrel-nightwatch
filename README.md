@@ -64,7 +64,30 @@ node src/cli.mjs run-once [--run-dir <dir>] [--suite-dir <dir>] [--inject-bug]
 node src/cli.mjs resume <runId> [--run-dir <dir>] [--suite-dir <dir>]
 node src/cli.mjs daemon [--interval-sec 600] [--hours 6] [--max-cycles 3]
 node src/cli.mjs status [--run-dir <dir>]
+node src/cli.mjs closed-loop [--sonar-live] [--run-dir <dir>]
 ```
+
+## Closed-Loop Governance (Omega -> SonarQube -> Tirion -> Merge Gate)
+
+`npm run demo:closed-loop` runs a keyless Omega `defineWorkflow` pipeline (`inputStep` -> `toolStep`s -> `outputStep`) with atomic checkpointing that demonstrates the full governance loop:
+
+1. `initial_sonar_check` queries SonarQube Cloud (deterministic offline mock by default).
+2. `initial_merge_gate` blocks the merge when the quality gate is `ERROR` or open issues exist.
+3. `handoff_to_tirion` records a zero-PII brief and receipt in `runs/<runId>/handoff-brief.json` and `handoff-log.jsonl` (dry-run by default, never auto-merges or pushes).
+4. `recheck_sonar` re-scans after remediation.
+5. `final_merge_gate` returns `ALLOW_MERGE` only when the quality gate is `OK` with `0` open issues.
+
+The pipeline report is written atomically to `runs/<runId>/closed-loop-report.json` alongside `checkpoint.json`, `checkpoints.jsonl`, and `effects.jsonl`.
+
+Live opt-in (offline and dry-run by default; no network call or process spawn without these):
+
+```bash
+export NIGHTWATCH_SONAR_LIVE=1   # query SonarQube Cloud (optional SONAR_TOKEN, never logged)
+export NIGHTWATCH_TIRION_LIVE=1  # invoke Sonar Tirion CLI when TIRION_BIN is set
+npm run demo:closed-loop
+```
+
+`src/workflow.mjs` also records `check_sonarqube`, `tirion_handoff`, and a `## Quality Gate & Merge Decision` section in `morning-report.md` for every overnight cycle.
 
 ## Live triage (opt-in)
 

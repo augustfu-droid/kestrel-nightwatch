@@ -25,6 +25,9 @@ import {
 } from "./checkpoint.mjs";
 import { assessSuiteSummary, createModelProvider, parseAssessment, parseSuiteSummary } from "./model.mjs";
 import { findSimilarFailures, recordTriageEntry } from "./memory.mjs";
+import { evaluateMergeGate } from "./merge-gate.mjs";
+import { fetchSonarStatus } from "./sonarqube.mjs";
+import { runTirionHandoff, shouldHandoff } from "./tirion-handoff.mjs";
 
 export const DEFAULT_SUITE_DIR = path.resolve("fixtures", "target-suite");
 const DEFAULT_BASE_DIR = path.resolve("runs");
@@ -43,7 +46,14 @@ export function normalizeOptions(options = {}) {
     runId,
     runDir,
     injectBug: Boolean(options.injectBug),
-    hangAt: options.hangAt ?? null
+    hangAt: options.hangAt ?? null,
+    sonarLive: options.sonarLive === true,
+    sonarMockState: options.sonarMockState,
+    sonarProjectKey: options.sonarProjectKey,
+    fetchImpl: options.fetchImpl,
+    tirionLive: options.tirionLive === true,
+    tirionBin: options.tirionBin,
+    spawnImpl: options.spawnImpl
   };
 }
 
@@ -172,6 +182,26 @@ function markdownCell(value) {
   return String(value ?? "").replace(/\r?\n/g, " ").replace(/\|/g, "\\|").slice(0, 240);
 }
 
+function renderQualityGateSection(quality) {
+  const sonar = quality?.sonar ?? {};
+  const handoff = quality?.handoff ?? { status: "skipped" };
+  const gate = quality?.gate ?? { decision: "BLOCK_MERGE", reasons: ["Merge gate was not evaluated."] };
+  const lines = [
+    "",
+    "## Quality Gate & Merge Decision",
+    "",
+    `- SonarQube quality gate: **${sonar.qualityGate ?? "UNKNOWN"}**`,
+    `- Open issues: ${sonar.openIssues?.length ?? 0}`,
+    `- Tirion handoff: ${handoff.status ?? "skipped"}`,
+    `- Merge decision: **${gate.decision}**`
+  ];
+  if (Array.isArray(gate.reasons) && gate.reasons.length > 0) {
+    lines.push(`- Gate reasons: ${gate.reasons.join(" ")}`);
+  }
+  lines.push("");
+  return lines;
+}
+
 function renderReport(context) {
   const { timestamp, runId, assessment, summary, memoryEntries } = context;
   const lines = [
@@ -200,6 +230,7 @@ function renderReport(context) {
       lines.push(`### ${suite.name}`, "", "```", markdownCell(suite.lastFailure), "```", "");
     }
   }
+  lines.push(...renderQualityGateSection(context.quality));
   lines.push(
     "## Memory updates",
     "",
@@ -209,6 +240,31 @@ function renderReport(context) {
     ""
   );
   return lines.join("\n");
+}
+
+function readQualityContext(runDir, summary) {
+  const sonar = readJsonFile(path.join(runDir, "sonar-status.json")) ?? {
+    mode: "unknown",
+    qualityGate: "UNKNOWN",
+    openIssues: [],
+    conditions: []
+  };
+  const handoff = readJsonFile(path.join(runDir, "handoff-summary.json")) ?? { status: "skipped", skipped: true };
+  const gate = evaluateMergeGate({ testsPassed: summary.failed === 0, sonar, handoff });
+  return { sonar, handoff, gate };
+}
+
+function writeMergeGateRecord(runDir, summary, quality) {
+  writeJsonAtomic(path.join(runDir, "merge-gate.json"), {
+    decision: quality.gate.decision,
+    passed: quality.gate.passed,
+    reasons: quality.gate.reasons,
+    evaluatedAt: quality.gate.evaluatedAt,
+    testsPassed: summary.failed === 0,
+    qualityGate: quality.sonar.qualityGate,
+    openIssues: quality.sonar.openIssues?.length ?? 0,
+    tirionHandoff: quality.handoff.status ?? "skipped"
+  });
 }
 
 async function writeReport(opts) {
@@ -235,11 +291,17 @@ async function writeReport(opts) {
       timestamp
     }));
   }
+  const quality = readQualityContext(opts.runDir, summary);
+  writeMergeGateRecord(opts.runDir, summary, quality);
   const cycleRecord = {
     timestamp,
     runId: opts.runId,
     runDir: opts.runDir,
     triage: assessment,
+    qualityGate: quality.sonar.qualityGate,
+    openIssues: quality.sonar.openIssues?.length ?? 0,
+    tirionHandoff: quality.handoff.status ?? "skipped",
+    mergeDecision: quality.gate.decision,
     totals: { total: summary.total, passed: summary.passed, flaky: summary.flaky, failed: summary.failed },
     suites: summary.suites.map((suite) => ({
       name: suite.name,
@@ -251,7 +313,7 @@ async function writeReport(opts) {
   };
   appendJsonLine(path.join(opts.baseDir, "nightwatch.jsonl"), cycleRecord);
   const reportPath = path.join(opts.runDir, "morning-report.md");
-  writeFileSync(reportPath, renderReport({ timestamp, runId: opts.runId, assessment, summary, memoryEntries }), "utf8");
+  writeFileSync(reportPath, renderReport({ timestamp, runId: opts.runId, assessment, summary, memoryEntries, quality }), "utf8");
   recordEffect(opts.runDir, { step: "write_report", phase: "completed", classification: assessment.classification });
   return {
     content: `Morning report written to ${reportPath} (classification: ${assessment.classification})`,
@@ -262,6 +324,62 @@ async function writeReport(opts) {
     confidence: assessment.confidence,
     totals: cycleRecord.totals
   };
+}
+
+async function checkSonarqube(opts) {
+  const sonar = await fetchSonarStatus({
+    live: opts.sonarLive === true,
+    mockState: opts.sonarMockState,
+    projectKey: opts.sonarProjectKey,
+    fetchImpl: opts.fetchImpl
+  });
+  const openIssues = sonar.openIssues?.length ?? 0;
+  writeJsonAtomic(path.join(opts.runDir, "sonar-status.json"), sonar);
+  recordEffect(opts.runDir, { step: "check_sonarqube", mode: sonar.mode, qualityGate: sonar.qualityGate, openIssues });
+  return {
+    content: `SonarQube quality gate: ${sonar.qualityGate} (${openIssues} open issues)`,
+    sonar
+  };
+}
+
+function loadAssessment(runDir) {
+  const record = readJsonFile(path.join(runDir, "triage.json"));
+  return record?.assessment ?? { classification: "unknown", rootCause: "", recommendedAction: "", confidence: 0.5 };
+}
+
+function recordSkippedHandoff(opts) {
+  const record = { status: "skipped", skipped: true, executed: false, recordedAt: new Date().toISOString() };
+  writeJsonAtomic(path.join(opts.runDir, "handoff-summary.json"), record);
+  recordEffect(opts.runDir, { step: "tirion_handoff", status: "skipped" });
+  return { content: "Tirion handoff skipped: quality gate passed with zero open issues.", ...record };
+}
+
+function performHandoff(opts) {
+  const sonar = readJsonFile(path.join(opts.runDir, "sonar-status.json")) ?? { qualityGate: "UNKNOWN", openIssues: [] };
+  const triage = loadAssessment(opts.runDir);
+  if (!shouldHandoff({ triage, sonar })) {
+    return recordSkippedHandoff(opts);
+  }
+  const handoff = runTirionHandoff({
+    runDir: opts.runDir,
+    triage,
+    sonar,
+    live: opts.tirionLive === true,
+    tirionBin: opts.tirionBin,
+    spawnImpl: opts.spawnImpl
+  });
+  const record = {
+    status: handoff.mode,
+    skipped: false,
+    executed: handoff.executed,
+    exitCode: handoff.exitCode,
+    handoffId: handoff.handoffId,
+    note: handoff.note ?? null,
+    recordedAt: new Date().toISOString()
+  };
+  writeJsonAtomic(path.join(opts.runDir, "handoff-summary.json"), record);
+  recordEffect(opts.runDir, { step: "tirion_handoff", status: handoff.mode, handoffId: handoff.handoffId, exitCode: handoff.exitCode });
+  return { content: `Tirion handoff ${handoff.mode} (exitCode ${handoff.exitCode})`, ...record };
 }
 
 function buildTriageAgent(modelId) {
@@ -315,6 +433,16 @@ export function buildNightWatchWorkflow(options = {}) {
     description: "Run each discovered Node test suite with one retry and classify pass, fail, or flaky recovery.",
     execute: () => runSuiteBatch(opts)
   });
+  const checkSonarTool = tool({
+    name: "check_sonarqube",
+    description: "Query SonarQube Cloud (or the deterministic offline mock) for quality gate status and open issues.",
+    execute: () => checkSonarqube(opts)
+  });
+  const handoffTool = tool({
+    name: "tirion_handoff",
+    description: "Record a zero-PII handoff brief for Sonar Tirion when triage or SonarQube requires remediation.",
+    execute: () => performHandoff(opts)
+  });
   const writeReportTool = tool({
     name: "write_report",
     description: "Persist triage memory, append a cycle record, and write the morning report.",
@@ -330,6 +458,8 @@ export function buildNightWatchWorkflow(options = {}) {
       toolStep("discover_suites", discoverTool, { arguments: {} }),
       toolStep("run_suite_batch", runSuiteTool, { arguments: {}, retry: { maxAttempts: 2, backoffMs: 50 } }),
       agentStep("triage_failures", triageAgent, { inputFrom: "nodes.run_suite_batch.content" }),
+      toolStep("check_sonarqube", checkSonarTool, { arguments: {} }),
+      toolStep("tirion_handoff", handoffTool, { arguments: {} }),
       toolStep("write_report", writeReportTool, { arguments: {} }),
       outputStep("final", { inputFrom: "nodes.write_report.content" })
     ]
@@ -337,7 +467,7 @@ export function buildNightWatchWorkflow(options = {}) {
   return {
     defined,
     workflow: defined.workflow,
-    tools: [discoverTool, runSuiteTool, writeReportTool],
+    tools: [discoverTool, runSuiteTool, checkSonarTool, handoffTool, writeReportTool],
     agent: triageAgent,
     options: opts
   };

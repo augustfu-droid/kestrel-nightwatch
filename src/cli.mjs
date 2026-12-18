@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
 import { readCheckpoint, readEffects } from "./checkpoint.mjs";
+import { runClosedLoopDemo } from "./closed-loop.mjs";
 import { loadMemory } from "./memory.mjs";
 import { loadSchedule, runDaemon } from "./scheduler.mjs";
 import { resumeNightWatchCycle, runNightWatchCycle } from "./workflow.mjs";
@@ -79,6 +80,16 @@ async function commandResume(flags, positionals) {
     classification: result.triage?.classification ?? null,
     reportPath: result.reportPath
   }, null, 2));
+}
+
+async function commandClosedLoop(flags) {
+  const paths = resolveRunPaths(flags);
+  const result = await runClosedLoopDemo({
+    baseDir: paths.baseDir,
+    runDir: paths.runDir,
+    sonarLive: flags["sonar-live"] === true || flags.sonarLive === true
+  });
+  console.log(JSON.stringify({ command: "closed-loop", ...result }, null, 2));
 }
 
 async function commandDaemon(flags) {
@@ -161,14 +172,15 @@ const COMMANDS = {
   "run-once": commandRunOnce,
   resume: commandResume,
   daemon: commandDaemon,
-  status: commandStatus
+  status: commandStatus,
+  "closed-loop": commandClosedLoop
 };
 
 async function main() {
   const [command, ...rest] = process.argv.slice(2);
   const handler = COMMANDS[command];
   if (!handler) {
-    console.error(`Unknown command: ${command ?? "(none)"}. Use run-once, resume, daemon, or status.`);
+    console.error(`Unknown command: ${command ?? "(none)"}. Use run-once, resume, daemon, status, or closed-loop.`);
     process.exitCode = 1;
     return;
   }

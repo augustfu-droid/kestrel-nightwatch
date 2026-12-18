@@ -1,15 +1,49 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
+
+const RETRYABLE_RENAME_CODES = new Set(["EBUSY", "EACCES", "EPERM"]);
+const RENAME_ATTEMPTS = 6;
+const RENAME_BACKOFF_MS = 10;
 
 export function ensureDir(dir) {
   mkdirSync(dir, { recursive: true });
+}
+
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+function renameWithRetry(from, to) {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      renameSync(from, to);
+      return;
+    } catch (error) {
+      const retryable = RETRYABLE_RENAME_CODES.has(error?.code);
+      if (!retryable || attempt >= RENAME_ATTEMPTS) throw error;
+      sleepSync(RENAME_BACKOFF_MS * attempt);
+    }
+  }
+}
+
+function removeQuietly(filePath) {
+  try {
+    unlinkSync(filePath);
+  } catch {
+    // Best-effort cleanup of the temp file after a failed atomic write.
+  }
 }
 
 export function writeJsonAtomic(filePath, value) {
   ensureDir(path.dirname(filePath));
   const tmpPath = `${filePath}.${process.pid}.tmp`;
   writeFileSync(tmpPath, JSON.stringify(value, null, 2), "utf8");
-  renameSync(tmpPath, filePath);
+  try {
+    renameWithRetry(tmpPath, filePath);
+  } catch (error) {
+    removeQuietly(tmpPath);
+    throw error;
+  }
 }
 
 export function readJsonFile(filePath) {
