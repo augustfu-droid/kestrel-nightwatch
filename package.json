@@ -12,6 +12,7 @@
     "test": "node --test test/*.test.mjs",
     "run:once": "node src/cli.mjs run-once",
     "demo:crash": "node src/pull-the-plug.mjs",
+    "demo:closed-loop": "node src/cli.mjs closed-loop",
     "start:shift": "node src/cli.mjs daemon --interval-sec 600 --hours 6"
   },
   "dependencies": {
